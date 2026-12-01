@@ -5,6 +5,7 @@ const CONFIG = {
   TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
   TELEGRAM_CHAT_ID: process.env.TELEGRAM_CHAT_ID,
   REQUEST_TIMEOUT_MS: 15000,
+  POLL_TIMEOUT_SEC: 25,
   PREFERRED_MODELS: [
     'llama-3.3-70b-versatile',
     'llama-3.1-8b-instant',
@@ -34,6 +35,9 @@ const CONFIG = {
 const CARD_FONT = 'Amiri, Noto Sans Arabic, DejaVu Sans, sans-serif';
 const RIGHT = 1160;
 const LEFT = 120;
+const START_BUTTON_TEXT = 'ابدا';
+
+let isPublishing = false;
 
 function telegramApiUrl(method) {
   const token = String(CONFIG.TELEGRAM_BOT_TOKEN || '').trim();
@@ -552,22 +556,133 @@ async function sendArticleToTelegram(htmlText) {
   }
 }
 
+async function sendBotReply(chatId, text, withStartKeyboard = false) {
+  const payload = {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML'
+  };
+
+  if (withStartKeyboard) {
+    payload.reply_markup = {
+      keyboard: [[{ text: START_BUTTON_TEXT }]],
+      resize_keyboard: true,
+      persistent: true
+    };
+  }
+
+  const res = await fetchWithRetry(telegramApiUrl('sendMessage'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res?.ok) {
+    console.warn(`تعذر إرسال رد للمستخدم (${chatId}): ${res ? await res.text() : 'خطأ اتصال'}`);
+  }
+}
+
+async function publishFxReportToChannel(requesterChatId = null) {
+  if (isPublishing) {
+    if (requesterChatId) {
+      await sendBotReply(requesterChatId, '⏳ يتم الآن تجهيز ونشر تقرير سابق، انتظر لحظات...', true);
+    }
+    return;
+  }
+
+  isPublishing = true;
+  try {
+    if (requesterChatId) {
+      await sendBotReply(requesterChatId, '🚀 جاري جلب أسعار العملات وتوليد المقال والصور وإرسالها إلى القناة...', true);
+    }
+
+    const fx = await fetchCurrenciesToEgp();
+    const editorial = await generateFxArticle(fx);
+    const updatedAt = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    const article = `${editorial}\n\n<b>المصادر والتوثيق</b>\n• المصدر: ${esc(fx.source || 'تحديث أسواق الصرف')}\n• توقيت التقرير: ${esc(updatedAt)}`;
+
+    const insights = await generateFxInsights(fx, article);
+    const images = await createCurrencyImages(fx, insights);
+
+    await sendAlbumToTelegram(images, fx);
+    await sendArticleToTelegram(article);
+    console.log('تم نشر صور ومقال العملات بنجاح!');
+
+    if (requesterChatId) {
+      await sendBotReply(requesterChatId, '✅ تم إرسال الصور والمقال إلى القناة بنجاح.', true);
+    }
+  } catch (err) {
+    console.error('❌ خطأ في تشغيل بوت العملات:', err.message);
+    if (requesterChatId) {
+      await sendBotReply(requesterChatId, `❌ حدث خطأ أثناء النشر: ${esc(err.message)}`, true);
+    }
+  } finally {
+    isPublishing = false;
+  }
+}
+
+async function handleTelegramUpdate(update) {
+  const msg = update?.message;
+  if (!msg || typeof msg.text !== 'string') return;
+
+  const chatId = msg.chat?.id;
+  const text = msg.text.trim();
+  if (!chatId) return;
+
+  if (text === '/start') {
+    await sendBotReply(
+      chatId,
+      `مرحباً بك 👋\nاضغط على زر <b>"${START_BUTTON_TEXT}"</b> بالأسفل لتوليد تقرير العملات وإرساله إلى القناة مباشرة.`,
+      true
+    );
+    await publishFxReportToChannel(chatId);
+    return;
+  }
+
+  if (text === START_BUTTON_TEXT || text === 'ابدأ') {
+    await publishFxReportToChannel(chatId);
+  }
+}
+
+async function startPollingLoop() {
+  let offset = 0;
+  console.log('🤖 البوت يعمل الآن ويستمع لزر "ابدا" وأمر /start...');
+
+  while (true) {
+    try {
+      const url = `${telegramApiUrl('getUpdates')}?offset=${offset}&timeout=${CONFIG.POLL_TIMEOUT_SEC}`;
+      const res = await fetchWithRetry(
+        url,
+        { method: 'GET' },
+        1,
+        (CONFIG.POLL_TIMEOUT_SEC + 10) * 1000
+      );
+
+      if (!res?.ok) {
+        console.warn(`تعذر جلب تحديثات تليجرام: ${res ? await res.text() : 'خطأ اتصال'}`);
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+
+      const data = await res.json();
+      const updates = Array.isArray(data?.result) ? data.result : [];
+      for (const upd of updates) {
+        offset = Number(upd.update_id) + 1;
+        await handleTelegramUpdate(upd);
+      }
+    } catch (err) {
+      console.warn(`خطأ مؤقت في Polling: ${err.message}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
+
 async function main() {
   validateEnvironment();
-  const fx = await fetchCurrenciesToEgp();
-  const editorial = await generateFxArticle(fx);
-  const updatedAt = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
-  const article = `${editorial}\n\n<b>المصادر والتوثيق</b>\n• المصدر: ${esc(fx.source || 'تحديث أسواق الصرف')}\n• توقيت التقرير: ${esc(updatedAt)}`;
-
-  const insights = await generateFxInsights(fx, article);
-  const images = await createCurrencyImages(fx, insights);
-
-  await sendAlbumToTelegram(images, fx);
-  await sendArticleToTelegram(article);
-  console.log('تم نشر صور ومقال العملات بنجاح!');
+  await startPollingLoop();
 }
 
 main().catch((err) => {
-  console.error('❌ خطأ في تشغيل بوت العملات:', err.message);
+  console.error('❌ خطأ فادح في تشغيل البوت:', err.message);
   process.exit(1);
 });
