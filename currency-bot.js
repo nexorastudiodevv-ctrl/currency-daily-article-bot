@@ -4,6 +4,9 @@ const CONFIG = {
   GROQ_API_KEY: process.env.GROQ_API_KEY,
   TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
   TELEGRAM_CHAT_ID: process.env.TELEGRAM_CHAT_ID,
+  TIMEZONE: 'Africa/Cairo',
+  DAILY_PUBLISH_HOUR: 9,
+  DAILY_PUBLISH_MINUTE: 0,
   REQUEST_TIMEOUT_MS: 15000,
   POLL_TIMEOUT_SEC: 25,
   PREFERRED_MODELS: [
@@ -38,6 +41,7 @@ const LEFT = 120;
 const START_BUTTON_TEXT = 'ابدا';
 
 let isPublishing = false;
+let lastScheduledPublishDateKey = '';
 
 function telegramApiUrl(method) {
   const token = String(CONFIG.TELEGRAM_BOT_TOKEN || '').trim();
@@ -78,8 +82,32 @@ function formatDateLabel(rawDate) {
   return d.toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
-    year: 'numeric'
+    year: 'numeric',
+    timeZone: CONFIG.TIMEZONE
   }).toUpperCase();
+}
+
+function getCairoDateAndTimeParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CONFIG.TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(date);
+
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+
+  return {
+    dateKey: `${map.year}-${map.month}-${map.day}`,
+    hour: Number(map.hour),
+    minute: Number(map.minute)
+  };
 }
 
 function formatEgpValue(val) {
@@ -403,25 +431,28 @@ async function callGroq(messages, { temperature = 0.5, maxTokens = 3000 } = {}) 
   throw lastError || new Error('فشل الاتصال بنماذج Groq');
 }
 
-function buildFxBrief(fx) {
-  if (!fx.available) return 'تحليل عام لحركة العملات الرئيسية والعربية مقابل الجنيه المصري.';
-  const lines = fx.items.map((i) => `• ${i.nameAr} (${i.code}): ${i.egpText}`);
-  return ['أسعار العملات مقابل الجنيه المصري (EGP):', ...lines].join('\n');
+function buildFxBrief(fx, isManualNewArticle = false) {
+  const base = !fx.available
+    ? 'تحليل عام لحركة العملات الرئيسية والعربية مقابل الجنيه المصري.'
+    : ['أسعار العملات مقابل الجنيه المصري (EGP):', ...fx.items.map((i) => `• ${i.nameAr} (${i.code}): ${i.egpText}`)].join('\n');
+
+  if (!isManualNewArticle) return base;
+  return `${base}\n\nملاحظة: هذا طلب نشر مقال جديد إضافي لنفس اليوم، فاجعل الزاوية التحليلية والعنوان وصياغة الأفكار مختلفة ومجددة عن النشر الصباحي المعتاد.`;
 }
 
-async function generateFxArticle(fx) {
+async function generateFxArticle(fx, isManualNewArticle = false) {
   const systemPrompt = [
     'أنت محلل أسواق صرف وعملات خبير، تكتب مقالات اقتصادية واضحة ومفيدة للقراء في مصر والعالم العربي.',
-    'اكتب مقالاً تحليلياً يومياً عن حركة أسعار العملات الرئيسية والعربية مقابل الجنيه المصري بناءً على البيانات المرفقة فقط (حوالي 700 إلى 950 كلمة).',
+    'اكتب مقالاً تحليلياً عن حركة أسعار العملات الرئيسية والعربية مقابل الجنيه المصري بناءً على البيانات المرفقة فقط (حوالي 700 إلى 950 كلمة).',
     'ابدأ بعنوان جذاب داخل <b></b> في السطر الأول، واستخدم <b> و <i> فقط، واستخدم "•" للقوائم بدون ** أو ## أو شرطات -.'
   ].join('\n');
 
   const raw = await callGroq(
     [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: buildFxBrief(fx) }
+      { role: 'user', content: buildFxBrief(fx, isManualNewArticle) }
     ],
-    { temperature: 0.45, maxTokens: 3000 }
+    { temperature: isManualNewArticle ? 0.7 : 0.45, maxTokens: 3000 }
   );
   return sanitizeTelegramHtml(raw);
 }
@@ -582,10 +613,10 @@ async function sendBotReply(chatId, text, withStartKeyboard = false) {
   }
 }
 
-async function publishFxReportToChannel(requesterChatId = null) {
+async function publishFxReportToChannel({ requesterChatId = null, isManualNewArticle = false } = {}) {
   if (isPublishing) {
     if (requesterChatId) {
-      await sendBotReply(requesterChatId, '⏳ يتم الآن تجهيز ونشر تقرير سابق، انتظر لحظات...', true);
+      await sendBotReply(requesterChatId, '⏳ يتم الآن تجهيز ونشر مقال سابق، انتظر لحظات...', true);
     }
     return;
   }
@@ -593,12 +624,16 @@ async function publishFxReportToChannel(requesterChatId = null) {
   isPublishing = true;
   try {
     if (requesterChatId) {
-      await sendBotReply(requesterChatId, '🚀 جاري جلب أسعار العملات وتوليد المقال والصور وإرسالها إلى القناة...', true);
+      await sendBotReply(requesterChatId, '🚀 جاري توليد مقال جديد والصور وإرسالها إلى القناة...', true);
     }
 
     const fx = await fetchCurrenciesToEgp();
-    const editorial = await generateFxArticle(fx);
-    const updatedAt = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' });
+    const editorial = await generateFxArticle(fx, isManualNewArticle);
+    const updatedAt = new Date().toLocaleString('ar-EG', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: CONFIG.TIMEZONE
+    });
     const article = `${editorial}\n\n<b>المصادر والتوثيق</b>\n• المصدر: ${esc(fx.source || 'تحديث أسواق الصرف')}\n• توقيت التقرير: ${esc(updatedAt)}`;
 
     const insights = await generateFxInsights(fx, article);
@@ -609,7 +644,7 @@ async function publishFxReportToChannel(requesterChatId = null) {
     console.log('تم نشر صور ومقال العملات بنجاح!');
 
     if (requesterChatId) {
-      await sendBotReply(requesterChatId, '✅ تم إرسال الصور والمقال إلى القناة بنجاح.', true);
+      await sendBotReply(requesterChatId, '✅ تم إرسال المقال والصور الجديدة إلى القناة بنجاح.', true);
     }
   } catch (err) {
     console.error('❌ خطأ في تشغيل بوت العملات:', err.message);
@@ -619,6 +654,35 @@ async function publishFxReportToChannel(requesterChatId = null) {
   } finally {
     isPublishing = false;
   }
+}
+
+async function checkDailySchedule() {
+  const { dateKey, hour, minute } = getCairoDateAndTimeParts(new Date());
+  const isTargetTime =
+    hour > CONFIG.DAILY_PUBLISH_HOUR ||
+    (hour === CONFIG.DAILY_PUBLISH_HOUR && minute >= CONFIG.DAILY_PUBLISH_MINUTE);
+
+  if (isTargetTime && lastScheduledPublishDateKey !== dateKey && !isPublishing) {
+    lastScheduledPublishDateKey = dateKey;
+    console.log(`⏰ موعد النشر اليومي (09:00 صباحاً بتوقيت القاهرة) - جاري النشر ليوم ${dateKey}...`);
+    await publishFxReportToChannel({ requesterChatId: null, isManualNewArticle: false });
+  }
+}
+
+function startDailyScheduler() {
+  const initial = getCairoDateAndTimeParts(new Date());
+  const alreadyPassedToday =
+    initial.hour > CONFIG.DAILY_PUBLISH_HOUR ||
+    (initial.hour === CONFIG.DAILY_PUBLISH_HOUR && initial.minute >= CONFIG.DAILY_PUBLISH_MINUTE);
+  if (alreadyPassedToday) {
+    lastScheduledPublishDateKey = initial.dateKey;
+  }
+
+  setInterval(() => {
+    checkDailySchedule().catch((err) => {
+      console.error('❌ خطأ في مؤقت النشر اليومي:', err.message);
+    });
+  }, 15000);
 }
 
 async function handleTelegramUpdate(update) {
@@ -632,21 +696,20 @@ async function handleTelegramUpdate(update) {
   if (text === '/start') {
     await sendBotReply(
       chatId,
-      `مرحباً بك 👋\nاضغط على زر <b>"${START_BUTTON_TEXT}"</b> بالأسفل لتوليد تقرير العملات وإرساله إلى القناة مباشرة.`,
+      `مرحباً بك 👋\nالنشر التلقائي مضبوط يومياً الساعة <b>09:00 صباحاً</b> بتوقيت القاهرة، واضغط على زر <b>"${START_BUTTON_TEXT}"</b> في أي وقت لإرسال مقال جديد فوراً.`,
       true
     );
-    await publishFxReportToChannel(chatId);
     return;
   }
 
   if (text === START_BUTTON_TEXT || text === 'ابدأ') {
-    await publishFxReportToChannel(chatId);
+    await publishFxReportToChannel({ requesterChatId: chatId, isManualNewArticle: true });
   }
 }
 
 async function startPollingLoop() {
   let offset = 0;
-  console.log('🤖 البوت يعمل الآن ويستمع لزر "ابدا" وأمر /start...');
+  console.log('🤖 البوت يعمل الآن: نشر يومي الساعة 09:00 ص + إرسال مقال جديد عند الضغط على زر "ابدا"...');
 
   while (true) {
     try {
@@ -679,6 +742,7 @@ async function startPollingLoop() {
 
 async function main() {
   validateEnvironment();
+  startDailyScheduler();
   await startPollingLoop();
 }
 
