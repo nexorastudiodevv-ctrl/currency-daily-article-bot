@@ -756,3 +756,50 @@ main().catch((err) => {
   console.error('❌ خطأ فادح في تشغيل البوت:', err.message);
   process.exit(1);
 });
+```[cite: 4]
+
+---
+
+### 2. ملف `.github/workflows/daily-fx.yml`
+
+```yaml
+name: Daily Currency Article Bot
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+jobs:
+  publish-fx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Arabic Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-hosny-amiri fonts-noto-core fontconfig
+          fc-cache -f
+
+      - name: Install Image Generator
+        run: npm install sharp
+
+      - name: Run Currency Bot
+        env:
+          RUN_ONCE: 'true'
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node currency-bot.js
+```[cite: 4]
+
+### ملاحظة سريعة قبل الحفظ
+* تأكد من حفظ الملفين على الفرع `رئيسي` (`main`) قبل الضغط على **تشغيل سير العمل** (`workflow_dispatch`) حتى يأخذ `daily-fx.yml` القيمة `RUN_ONCE: 'true'` وينهي المهمة فور إرسال الصور والمقال[cite: 3, 4].
