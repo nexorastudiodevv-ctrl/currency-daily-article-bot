@@ -29,7 +29,19 @@ jobs:
 
       - name: Run Currency Bot
         env:
+          RUN_ONCE: 'true'
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: node currency-bot.js
+```[cite: 4]
+
+### ملاحظات سريعة للتشغيل
+* احفظ الملف داخل المسار `.github/workflows/daily-fx.yml` على الفرع `رئيسي` (`main`)[cite: 3, 4].
+* تأكد من وجود الأسرار `GROQ_API_KEY` و`TELEGRAM_BOT_TOKEN` و`TELEGRAM_CHAT_ID` في إعدادات المستودع، ومن أن اسم الملف المشغّل `currency-bot.js` مطابق للاسم الفعلي في المستودع[cite: 4].
+
+<ElicitationsGroup message="ماذا تريد بعد ذلك؟">
+  <Elicitation label="تحديث وقت الجدولة في الـ cron" query="كيف أعدّل وقت النشر المجدول في ملف daily-fx.yml ليوافق الساعة 09:00 صباحاً بتوقيت القاهرة؟"/>
+  <Elicitation label="مراجعة كود currency-bot.js مجدداً" query="أرسل لي كود currency-bot.js الكامل مرة أخرى للتأكد منه."/>
+  <Elicitation label="تشغيل البوت على خادم مستمر" query="كيف أشغّل currency-bot.js على خادم مستمر لتفعيل زر ابدا طوال اليوم؟"/>
+</ElicitationsGroup>
