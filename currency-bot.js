@@ -742,6 +742,12 @@ async function startPollingLoop() {
 
 async function main() {
   validateEnvironment();
+
+  if (String(process.env.RUN_ONCE || '').trim().toLowerCase() === 'true') {
+    await publishFxReportToChannel({ requesterChatId: null, isManualNewArticle: false });
+    return;
+  }
+
   startDailyScheduler();
   await startPollingLoop();
 }
